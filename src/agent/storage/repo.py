@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +24,29 @@ def _row(row: sqlite3.Row | None) -> dict | None:
     return dict(row) if row is not None else None
 
 
+class DbBusyError(Exception):
+    """SQLite write-lock contention persisted after retries (peak load)."""
+
+
+_LOCK_BACKOFF = (0.05, 0.1, 0.2)
+
+
+def _locked_retry(method):
+    """Retry write-lock contention with backoff; raise DbBusyError when exhausted."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        for attempt in range(3):
+            try:
+                return method(self, *args, **kwargs)
+            except sqlite3.OperationalError:
+                if self.con.in_transaction:
+                    self.con.execute("ROLLBACK")
+                if attempt == 2:
+                    raise DbBusyError(f"{method.__name__}: database locked after retries") from None
+                time.sleep(_LOCK_BACKOFF[attempt])
+    return wrapper
+
+
 class Repo:
     """SQLite(WAL) implementation of the storage seam.
 
@@ -33,10 +58,10 @@ class Repo:
     def __init__(self, db_path: str | Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.con = sqlite3.connect(self.db_path, timeout=10, isolation_level=None, check_same_thread=False)
+        self.con = sqlite3.connect(self.db_path, timeout=0.3, isolation_level=None, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA journal_mode=WAL")
-        self.con.execute("PRAGMA busy_timeout=10000")
+        self.con.execute("PRAGMA busy_timeout=300")
         self.con.execute("PRAGMA foreign_keys=ON")
         self.init_schema()
 
@@ -125,8 +150,8 @@ class Repo:
         turn_index: int | None = None,
     ) -> dict:
         """One atomic claim attempt. Returns kind: claimed | exists | busy."""
-        self.con.execute("BEGIN IMMEDIATE")
         try:
+            self.con.execute("BEGIN IMMEDIATE")
             if client_msg_id is not None:
                 row = self.con.execute(
                     "SELECT * FROM turns WHERE conversation_id=? AND client_msg_id=?",
@@ -178,6 +203,12 @@ class Repo:
             if "turns.conversation_id" in msg:
                 return {"kind": "busy"}
             raise
+        except sqlite3.OperationalError:
+            # Write-lock contention under peak: treat as busy so the slot waits,
+            # instead of surfacing a 500.
+            if self.con.in_transaction:
+                self.con.execute("ROLLBACK")
+            return {"kind": "busy"}
 
     def get_turn(self, turn_id: str) -> dict | None:
         return _row(self.con.execute("SELECT * FROM turns WHERE id=?", (turn_id,)).fetchone())
@@ -226,6 +257,7 @@ class Repo:
         ).fetchone()
         return row is not None
 
+    @_locked_retry
     def write_plan(
         self, turn_id: str, owner: str, fence: int, *,
         actual_strategy: str, actual_version: int, fallback_reason: str | None,
@@ -252,6 +284,7 @@ class Repo:
         self.con.execute("COMMIT")
         return True
 
+    @_locked_retry
     def flush_partial(self, turn_id: str, owner: str, fence: int, content: str) -> bool:
         cur = self.con.execute(
             "UPDATE messages SET content=?, is_partial=1 "
@@ -262,6 +295,7 @@ class Repo:
         )
         return cur.rowcount > 0
 
+    @_locked_retry
     def append_model_call(
         self, turn_id: str, owner: str, fence: int, *, call_seq: int, model_id: str,
         params: dict, input_tokens: int | None, output_tokens: int | None, latency_ms: int,
@@ -275,6 +309,7 @@ class Repo:
         )
         return cur.rowcount > 0
 
+    @_locked_retry
     def append_tool_call(
         self, turn_id: str, owner: str, fence: int, *, call_seq: int, tool_name: str,
         args: dict, result_ref: Any, latency_ms: int, was_allowed: bool,
@@ -289,6 +324,7 @@ class Repo:
         )
         return cur.rowcount > 0
 
+    @_locked_retry
     def add_context_snippets(self, turn_id: str, owner: str, fence: int, snippet_ids: list[str]) -> bool:
         if not self._owns(turn_id, owner, fence):
             return False
@@ -299,6 +335,7 @@ class Repo:
             )
         return True
 
+    @_locked_retry
     def append_answer_event(
         self, turn_id: str, owner: str, fence: int, *, user_id: str, topic_id: str,
         conv_id: str, question_id: str, user_answer: str, expected: str, correct: bool,
@@ -313,6 +350,7 @@ class Repo:
         )
         return cur.rowcount > 0
 
+    @_locked_retry
     def finalize_turn(
         self, turn_id: str, owner: str, fence: int, *, status: str,
         content: str | None = None, error_code: str | None = None, interrupt_reason: str | None = None,
@@ -365,6 +403,7 @@ class Repo:
             (instance_uuid, now_iso()),
         )
 
+    @_locked_retry
     def reclaim_stale(self, ttl_seconds: float, reason: str = "process_restart") -> list[str]:
         cutoff = datetime.fromtimestamp(
             datetime.now(timezone.utc).timestamp() - ttl_seconds, tz=timezone.utc

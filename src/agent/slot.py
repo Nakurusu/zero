@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import time
 
 from .config import Settings
@@ -49,5 +50,5 @@ class TurnSlot:
             if result["kind"] in ("claimed", "exists"):
                 return result
             if time.monotonic() >= deadline:
-                raise ConversationBusy(conv_id)
-            await asyncio.sleep(self.settings.slot_poll_interval)
+                raise ConversationBusy(conv_id, retry_after=random.randint(1, 3))
+            await asyncio.sleep(self.settings.slot_poll_interval * random.uniform(0.5, 1.5))

@@ -16,7 +16,7 @@ from .channel import DeltaChannel
 from .config import Settings
 from .context import HistoryTurn, PlanInput, StrategyConfig, TurnPlan
 from .model_client import Delta, Finish, ModelError, ToolCall, Usage
-from .storage.repo import Repo
+from .storage.repo import DbBusyError, Repo
 from .strategies import DefaultStrategyFailed, StrategyRegistry, make_validator, plan_with_fallback
 from .tools import ToolContext, ToolRegistry, ToolResult
 
@@ -75,20 +75,28 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
     def publish(type_: str, data: dict) -> None:
         deps.channel.publish(turn_id, type_, data)
 
+    def schedule_discard() -> None:
+        # Grace window lets in-flight SSE subscribers drain the terminal event
+        # before the replay buffer is freed (bounds peak memory).
+        asyncio.get_running_loop().call_later(30.0, deps.channel.discard, turn_id)
+
     def fence_lost() -> None:
         log.warning("turn_id=%s ownership lost (reclaimed), aborting without writes", turn_id)
         publish("interrupted", {"turn_id": turn_id, "reason": "reclaimed"})
+        schedule_discard()
 
     def fail(error_code: str, fallback_reason: str | None = None) -> None:
         repo.finalize_turn(turn_id, owner, fence, status="failed",
                            error_code=error_code, fallback_reason=fallback_reason)
         log.info("turn_id=%s failed error_code=%s", turn_id, error_code)
         publish("error", {"turn_id": turn_id, "error_code": error_code})
+        schedule_discard()
 
     def interrupt(reason: str) -> None:
         repo.finalize_turn(turn_id, owner, fence, status="interrupted", interrupt_reason=reason)
         log.info("turn_id=%s interrupted reason=%s", turn_id, reason)
         publish("interrupted", {"turn_id": turn_id, "reason": reason})
+        schedule_discard()
 
     def still_owner() -> bool:
         ctl = repo.turn_control(turn_id)
@@ -250,6 +258,7 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
             return
         log.info("turn_id=%s completed calls=%s chars=%s", turn_id, call_seq, len(accumulated))
         publish("done", {"turn_id": turn_id, "status": "completed"})
+        schedule_discard()
 
     except ModelError as exc:
         log.warning("turn_id=%s model_error=%s", turn_id, exc)
@@ -257,6 +266,9 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
     except asyncio.CancelledError:
         interrupt("drain_timeout")
         raise
+    except DbBusyError:
+        log.warning("turn_id=%s db_busy after retries", turn_id)
+        fail("db_busy")
     except Exception:
         log.exception("turn_id=%s internal_error", turn_id)
         fail("internal_error")

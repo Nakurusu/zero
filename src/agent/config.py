@@ -39,8 +39,8 @@ class Settings:
     model_params: ModelParams = ModelParams()
     db_path: Path = Path("data/agent.db")
     heartbeat_interval: float = 1.0
-    heartbeat_ttl: float = 5.0
-    drain_deadline: float = 10.0
+    heartbeat_ttl: float = 10.0
+    drain_deadline: float = 60.0
     slot_poll_interval: float = 0.15
     slot_wait_timeout: float = 30.0
     partial_flush_interval: float = 0.5
@@ -76,8 +76,8 @@ class Settings:
             ),
             db_path=Path(e("AGENT_DB_PATH", "data/agent.db")),
             heartbeat_interval=f("AGENT_HEARTBEAT_INTERVAL", 1.0),
-            heartbeat_ttl=f("AGENT_HEARTBEAT_TTL", 5.0),
-            drain_deadline=f("AGENT_DRAIN_DEADLINE", 10.0),
+            heartbeat_ttl=f("AGENT_HEARTBEAT_TTL", 10.0),
+            drain_deadline=f("AGENT_DRAIN_DEADLINE", 60.0),
             slot_poll_interval=f("AGENT_SLOT_POLL_INTERVAL", 0.15),
             slot_wait_timeout=f("AGENT_SLOT_WAIT_TIMEOUT", 30.0),
             partial_flush_interval=f("AGENT_PARTIAL_FLUSH_INTERVAL", 0.5),

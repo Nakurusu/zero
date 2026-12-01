@@ -111,7 +111,7 @@ def create_app(
         app.state.slot = TurnSlot(repo, settings)
         app.state.runner = runner
         app.state.instance = instance
-        hb = asyncio.create_task(recovery.heartbeat_loop())
+        recovery.start_heartbeat_thread()
         reaper = asyncio.create_task(recovery.reaper_loop())
         try:
             yield
@@ -121,7 +121,7 @@ def create_app(
                 task.cancel()
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
-            hb.cancel()
+            recovery.stop_heartbeat()
             reaper.cancel()
             await deps.model.close()
             repo.close()
