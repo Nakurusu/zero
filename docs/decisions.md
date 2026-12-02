@@ -856,5 +856,15 @@ conda 环境 `zero`（Python 3.11）；pip 装包；收尾 pip freeze 导出 req
 
 ---
 
+## D9 RAG（已决策 2026-12-01，定稿见 docs/rag-design.md）
+
+状态：已决策（七问裁决 + P0 加减 + 评估快照修正）；未实现。
+- 嵌入=API(记 model+dim)；向量=numpy 暴力(sqlite-vec 留 seam)；P0 预置-only 走同管线(上传/PDF=P1)；rerank=P1；派生必须 purge；material_snippets 迁 documents/chunks 单一权威；降级=关键词兜底+retrieval_degraded 但评估强制 index ready。
+- P0 加：retrieval_events 审计、index_version 每查询跨 worker 校验、chunk 版本化(保历史引用)、embed_status+可续跑构建、租户(topic)过滤。减：sqlite-vec/PDF/上传/rerank/BM25。
+- 评估：构建一次→快照 DB→两跑同 index_version（不重 embed），保 E2。
+- 集成：检索 IO 在 executor、选择纯在策略、引用纯在审计；EmbedderClient/Retriever/Repo seam 留 P1。
+
+---
+
 ## 其余决策
 （D0–D8 共 10 项全部已决策；无待决策项）

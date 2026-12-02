@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import sqlite3
+import struct
 import time
 import uuid
 from datetime import datetime, timezone
@@ -26,6 +28,18 @@ def _row(row: sqlite3.Row | None) -> dict | None:
 
 class DbBusyError(Exception):
     """SQLite write-lock contention persisted after retries (peak load)."""
+
+
+def pack_vector(vec: list[float], dim: int) -> bytes:
+    """float32 little-endian, L2-normalized (cosine -> dot product). Dim mismatch rejected."""
+    if len(vec) != dim:
+        raise ValueError(f"vector dim {len(vec)} != expected {dim}")
+    norm = math.sqrt(sum(x * x for x in vec)) or 1.0
+    return struct.pack(f"<{dim}f", *[x / norm for x in vec])
+
+
+def unpack_vector(blob: bytes, dim: int) -> list[float]:
+    return list(struct.unpack(f"<{dim}f", blob))
 
 
 _LOCK_BACKOFF = (0.05, 0.1, 0.2)
@@ -488,3 +502,132 @@ class Repo:
             (run_id,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # ---------- RAG storage (D9): CRUD / atomic publish / purge only. NO search/scoring here. ----------
+
+    def create_document(self, topic_id: str, title: str, content_hash: str,
+                        source_uri: str | None = None, mime: str | None = None,
+                        page_count: int | None = None, doc_id: str | None = None) -> dict:
+        doc_id = doc_id or new_id()
+        self.con.execute(
+            "INSERT OR IGNORE INTO documents(id, topic_id, title, source_uri, content_hash, mime, page_count, status, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (doc_id, topic_id, title, source_uri, content_hash, mime, page_count, "active", now_iso()),
+        )
+        return self.get_document(doc_id)
+
+    def get_document(self, doc_id: str) -> dict | None:
+        return _row(self.con.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone())
+
+    def list_documents(self, topic_id: str) -> list[dict]:
+        rows = self.con.execute(
+            "SELECT * FROM documents WHERE topic_id=? AND deleted_at IS NULL ORDER BY created_at", (topic_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def tombstone_document(self, doc_id: str) -> bool:
+        cur = self.con.execute(
+            "UPDATE documents SET deleted_at=?, status='deleted' WHERE id=? AND deleted_at IS NULL",
+            (now_iso(), doc_id),
+        )
+        return cur.rowcount > 0
+
+    def add_chunk(self, document_id: str, topic_id: str, seq: int, text: str,
+                  chunker_version: str, content_hash: str, meta: dict | None = None,
+                  token_est: int | None = None, chunk_id: str | None = None) -> dict:
+        chunk_id = chunk_id or new_id()
+        self.con.execute(
+            "INSERT INTO chunks(id, document_id, topic_id, seq, text, token_est, meta, chunker_version, content_hash, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (chunk_id, document_id, topic_id, seq, text, token_est,
+             json.dumps(meta or {}, ensure_ascii=False), chunker_version, content_hash, now_iso()),
+        )
+        return self.get_chunk(chunk_id)
+
+    def get_chunk(self, chunk_id: str) -> dict | None:
+        return _row(self.con.execute("SELECT * FROM chunks WHERE id=?", (chunk_id,)).fetchone())
+
+    def get_chunks_by_ids(self, chunk_ids: list[str]) -> list[dict]:
+        if not chunk_ids:
+            return []
+        ph = ",".join("?" * len(chunk_ids))
+        rows = self.con.execute(f"SELECT * FROM chunks WHERE id IN ({ph})", chunk_ids).fetchall()
+        return [dict(r) for r in rows]
+
+    def add_embedding(self, chunk_id: str, embedder_version: str, model: str,
+                      dim: int, vector: list[float]) -> bool:
+        blob = pack_vector(vector, dim)  # raises on dim mismatch; L2-normalizes
+        cur = self.con.execute(
+            "INSERT OR IGNORE INTO embeddings(chunk_id, embedder_version, model, dim, vector, created_at) "
+            "VALUES(?,?,?,?,?,?)",
+            (chunk_id, embedder_version, model, dim, blob, now_iso()),
+        )
+        return cur.rowcount > 0
+
+    def get_embedding(self, chunk_id: str, embedder_version: str) -> list[float] | None:
+        row = self.con.execute(
+            "SELECT vector, dim FROM embeddings WHERE chunk_id=? AND embedder_version=?",
+            (chunk_id, embedder_version),
+        ).fetchone()
+        return unpack_vector(row["vector"], row["dim"]) if row else None
+
+    @_locked_retry
+    def publish_index(self, topic_id: str, index_version: int, chunker_version: str,
+                      embedder_version: str, model: str, dim: int, chunk_ids: list[str]) -> bool:
+        """Atomic version publish: index_meta + index_entries in one transaction."""
+        self.con.execute("BEGIN IMMEDIATE")
+        self.con.execute(
+            "INSERT OR REPLACE INTO index_meta(topic_id, index_version, chunker_version, embedder_version, model, dim, status, built_at) "
+            "VALUES(?,?,?,?,?,?, 'ready', ?)",
+            (topic_id, index_version, chunker_version, embedder_version, model, dim, now_iso()),
+        )
+        for cid in chunk_ids:
+            self.con.execute(
+                "INSERT OR IGNORE INTO index_entries(topic_id, index_version, chunk_id) VALUES(?,?,?)",
+                (topic_id, index_version, cid),
+            )
+        self.con.execute("COMMIT")
+        return True
+
+    def get_ready_index(self, topic_id: str) -> dict | None:
+        return _row(self.con.execute(
+            "SELECT * FROM index_meta WHERE topic_id=? AND status='ready' ORDER BY index_version DESC LIMIT 1",
+            (topic_id,),
+        ).fetchone())
+
+    def get_index(self, topic_id: str, index_version: int) -> dict | None:
+        return _row(self.con.execute(
+            "SELECT * FROM index_meta WHERE topic_id=? AND index_version=?", (topic_id, index_version)
+        ).fetchone())
+
+    def get_index_entries(self, topic_id: str, index_version: int) -> list[str]:
+        rows = self.con.execute(
+            "SELECT chunk_id FROM index_entries WHERE topic_id=? AND index_version=? ORDER BY chunk_id",
+            (topic_id, index_version),
+        ).fetchall()
+        return [r["chunk_id"] for r in rows]
+
+    def record_retrieval_event(self, topic_id: str, query: str, top_k: list, source: str,
+                               turn_id: str | None = None, conversation_id: str | None = None,
+                               index_version: int | None = None, degraded: bool = False) -> None:
+        self.con.execute(
+            "INSERT INTO retrieval_events(turn_id, conversation_id, topic_id, query, index_version, top_k, source, degraded, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (turn_id, conversation_id, topic_id, query, index_version,
+             json.dumps(top_k, ensure_ascii=False), source, int(degraded), now_iso()),
+        )
+
+    def purge_document_derived(self, doc_id: str) -> dict:
+        """Erase derived rows (all chunker versions) for a document. Original tombstone separate."""
+        rows = self.con.execute("SELECT id FROM chunks WHERE document_id=?", (doc_id,)).fetchall()
+        ids = [r["id"] for r in rows]
+        counts = {"chunks": 0, "embeddings": 0, "entries": 0}
+        if ids:
+            ph = ",".join("?" * len(ids))
+            counts["embeddings"] = self.con.execute(
+                f"DELETE FROM embeddings WHERE chunk_id IN ({ph})", ids).rowcount
+            counts["entries"] = self.con.execute(
+                f"DELETE FROM index_entries WHERE chunk_id IN ({ph})", ids).rowcount
+            counts["chunks"] = self.con.execute(
+                f"DELETE FROM chunks WHERE id IN ({ph})", ids).rowcount
+        return counts

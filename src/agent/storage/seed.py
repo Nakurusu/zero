@@ -5,7 +5,7 @@ import hmac
 import json
 from pathlib import Path
 
-from .repo import Repo, now_iso
+from .repo import Repo, new_id, now_iso
 
 
 def _hmac_id(key: str, content: str) -> str:
@@ -71,6 +71,27 @@ def load_seed(
             (_hmac_id(hmac_key, m["content"]), m["topic_id"], m["title"], m["content"],
              json.dumps(m["keywords"], ensure_ascii=False), _sha256(m["content"]), now_iso()),
         )
+    # RAG single-authority path: presets -> documents + chunks.
+    # legacy material_snippets above kept as transitional compat until executor rewires (#22).
+    by_topic: dict[str, list] = {}
+    for m in seed["materials"]:
+        by_topic.setdefault(m["topic_id"], []).append(m)
+    for topic_id, mats in by_topic.items():
+        doc_id = _hmac_id(hmac_key, "preset-doc:" + topic_id)
+        repo.con.execute(
+            "INSERT OR IGNORE INTO documents(id, topic_id, title, source_uri, content_hash, mime, page_count, status, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (doc_id, topic_id, "预置材料片段集", None, _sha256("preset:" + topic_id),
+             "text/plain", None, "active", now_iso()),
+        )
+        for i, m in enumerate(mats):
+            repo.con.execute(
+                "INSERT OR IGNORE INTO chunks(id, document_id, topic_id, seq, text, token_est, meta, chunker_version, content_hash, created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (new_id(), doc_id, topic_id, i, m["content"], None,
+                 json.dumps({"title": m["title"], "keywords": m["keywords"]}, ensure_ascii=False),
+                 "preset-v1", _sha256(m["content"]), now_iso()),
+            )
     for q in seed["questions"]:
         repo.con.execute(
             "INSERT OR IGNORE INTO questions(id, topic_id, prompt, expected, acceptable, knowledge_point) "
