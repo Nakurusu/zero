@@ -125,15 +125,6 @@ class Repo:
         )
         return cur.rowcount > 0
 
-    def get_snippets(self, topic_id: str) -> list[dict]:
-        rows = self.con.execute(
-            "SELECT * FROM material_snippets WHERE topic_id=? ORDER BY id", (topic_id,)
-        ).fetchall()
-        return [dict(r) for r in rows]
-
-    def get_snippet(self, snippet_id: str) -> dict | None:
-        return _row(self.con.execute("SELECT * FROM material_snippets WHERE id=?", (snippet_id,)).fetchone())
-
     def get_questions(self, topic_id: str) -> list[dict]:
         rows = self.con.execute(
             "SELECT * FROM questions WHERE topic_id=? ORDER BY id", (topic_id,)

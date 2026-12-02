@@ -15,8 +15,9 @@ def test_seed_creates_documents_and_chunks_plus_legacy(repo):
     assert len(docs) == 1
     entries = repo.con.execute("SELECT COUNT(*) FROM chunks WHERE topic_id='t-quadratic'").fetchone()[0]
     assert entries == 7
-    # transitional compat kept until #22
-    assert len(repo.get_snippets("t-quadratic")) == 7
+    # single authority: chunks (legacy material_snippets removed at #22)
+    cv = repo.latest_chunker_version("t-quadratic")
+    assert len(repo.list_topic_chunks("t-quadratic", cv)) == 7
 
 
 def test_seed_idempotent_for_rag(db_path):

@@ -49,6 +49,7 @@ class Settings:
     history_token_budget: int = 3000
     history_max_turns: int = 20
     preselect_cap: int = 3
+    retrieve_top_k: int = 8
     max_tool_iterations: int = 8
     default_strategy: str = "explain-first"
     default_strategy_version: int = 1
@@ -88,6 +89,7 @@ class Settings:
             history_token_budget=i("AGENT_HISTORY_TOKEN_BUDGET", 3000),
             history_max_turns=i("AGENT_HISTORY_MAX_TURNS", 20),
             preselect_cap=i("AGENT_PRESELECT_CAP", 3),
+            retrieve_top_k=i("AGENT_RETRIEVE_TOP_K", 8),
             max_tool_iterations=i("AGENT_MAX_TOOL_ITERATIONS", 8),
             default_strategy=e("AGENT_DEFAULT_STRATEGY", "explain-first"),
             default_strategy_version=i("AGENT_DEFAULT_STRATEGY_VERSION", 1),

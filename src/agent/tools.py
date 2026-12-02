@@ -30,6 +30,8 @@ class ToolContext:
     turn_id: str
     owner: str
     fence: int
+    retriever: object | None = None
+    index_version: int | None = None
 
 
 @dataclass
@@ -44,13 +46,34 @@ def _json(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _meta(chunk: dict) -> dict:
+    meta = chunk.get("meta") or {}
+    if isinstance(meta, str):
+        meta = json.loads(meta)
+    return meta
+
+
+def _keyword_fallback(repo: Repo, topic_id: str, query: str) -> list[dict]:
+    """Degrade path when no retriever/index: keyword over current chunks."""
+    cv = repo.latest_chunker_version(topic_id)
+    chunks = repo.list_topic_chunks(topic_id, cv) if cv else []
+    scored = []
+    for c in chunks:
+        m = _meta(c)
+        score = keyword_score(m.get("keywords", []), m.get("title"), query)
+        if score > 0:
+            scored.append((-score, c["id"], c))
+    scored.sort(key=lambda x: (x[0], x[1]))
+    return [c for _, _, c in scored[:3]]
+
+
 class Tool(ABC):
     name: str
     description: str
     parameters: dict
 
     @abstractmethod
-    def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         ...
 
     def schema(self) -> dict:
@@ -73,23 +96,21 @@ class QueryMaterialTool(Tool):
         "required": ["query"],
     }
 
-    def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         query = str(args.get("query", ""))
-        snippets = ctx.repo.get_snippets(ctx.conversation["topic_id"])
-        scored = []
-        for s in snippets:
-            keywords = s["keywords"]
-            if isinstance(keywords, str):
-                keywords = json.loads(keywords)
-            score = keyword_score(keywords, s["title"], query)
-            if score > 0:
-                scored.append((-score, s["id"], s))
-        scored.sort(key=lambda x: (x[0], x[1]))
-        top = scored[:3]
-        refs = [s["id"] for _, _, s in top]
-        payload = {"snippets": [{"id": s["id"], "title": s["title"], "content": s["content"]}
-                                for _, _, s in top]}
-        if not top:
+        topic = ctx.conversation["topic_id"]
+        if ctx.retriever is not None:
+            hits = await ctx.retriever.retrieve(
+                topic, query, top_k=3, turn_id=ctx.turn_id,
+                conversation_id=ctx.conversation["id"], source="tool",
+                pinned_version=ctx.index_version)
+            chunks = ctx.repo.get_chunks_by_ids([h.chunk_id for h in hits])
+        else:
+            chunks = _keyword_fallback(ctx.repo, topic, query)
+        refs = [c["id"] for c in chunks]
+        payload = {"snippets": [{"id": c["id"], "title": _meta(c).get("title", ""), "content": c["text"]}
+                                for c in chunks]}
+        if not chunks:
             payload["note"] = "无匹配片段，可换关键词重试"
         return ToolResult(content=_json(payload), result_ref=refs, snippet_refs=refs)
 
@@ -106,7 +127,7 @@ class AskQuestionTool(Tool):
         "required": ["question_id", "question_text"],
     }
 
-    def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         qid = str(args.get("question_id", ""))
         question = ctx.repo.get_question(qid)
         if question is None or question["topic_id"] != ctx.conversation["topic_id"]:
@@ -128,7 +149,7 @@ class ProvideExplanationTool(Tool):
         "required": ["knowledge_point"],
     }
 
-    def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         kp = str(args.get("knowledge_point", ""))
         return ToolResult(content=_json({"status": "recorded", "knowledge_point": kp}),
                           result_ref={"knowledge_point": kp})
@@ -146,7 +167,7 @@ class JudgeAnswerTool(Tool):
         "required": ["question_id", "user_answer"],
     }
 
-    def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
         qid = str(args.get("question_id", ""))
         user_answer = str(args.get("user_answer", ""))
         question = ctx.repo.get_question(qid)

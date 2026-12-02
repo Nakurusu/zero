@@ -18,7 +18,7 @@ from .context import HistoryTurn, PlanInput, StrategyConfig, TurnPlan
 from .model_client import Delta, Finish, ModelError, ToolCall, Usage
 from .storage.repo import DbBusyError, Repo
 from .strategies import DefaultStrategyFailed, StrategyRegistry, make_validator, plan_with_fallback
-from .tools import ToolContext, ToolRegistry, ToolResult
+from .tools import ToolContext, ToolRegistry, ToolResult, _keyword_fallback, _meta
 
 logger = logging.getLogger("agent.executor")
 
@@ -32,6 +32,13 @@ class ExecutorDeps:
     model: object  # ModelClient seam: stream_chat(messages, tools) -> AsyncIterator[Event]
     channel: DeltaChannel
     instance_uuid: str
+    retriever: object | None = None  # Retriever seam; None => keyword degrade
+
+
+def _candidate(chunk: dict) -> dict:
+    m = _meta(chunk)
+    return {"id": chunk["id"], "title": m.get("title", ""), "content": chunk["text"],
+            "keywords": m.get("keywords", [])}
 
 
 def render_prompt(plan: TurnPlan, plan_input: PlanInput) -> list[dict]:
@@ -113,11 +120,23 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
         ]
         user_message = next(m["content"] for m in repo.turn_messages(turn_id) if m["role"] == "user")
         ls = repo.get_learning_state(conv["user_id"], conv["topic_id"])
+        topic = conv["topic_id"]
+        ready = repo.get_ready_index(topic)
+        pinned = ready["index_version"] if ready else None
+        if deps.retriever is not None and pinned is not None:
+            hits = await deps.retriever.retrieve(
+                topic, user_message, top_k=settings.retrieve_top_k, turn_id=turn_id,
+                conversation_id=conv["id"], source="preselect", pinned_version=pinned)
+            candidates = [_candidate(c) for c in repo.get_chunks_by_ids([h.chunk_id for h in hits])]
+        else:
+            repo.record_retrieval_event(topic, user_message, [], "preselect", turn_id, conv["id"],
+                                        None, degraded=True)
+            candidates = [_candidate(c) for c in _keyword_fallback(repo, topic, user_message)]
         plan_input = PlanInput(
             user_message=user_message,
             history=history,
             learning_digest=json.loads(ls["digest"]) if ls else None,
-            material_candidates=repo.get_snippets(conv["topic_id"]),
+            material_candidates=candidates,
             question_bank=repo.get_questions(conv["topic_id"]),
             conversation_meta={"conversation_id": conv["id"], "topic_id": conv["topic_id"],
                                "user_id": conv["user_id"]},
@@ -156,7 +175,8 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
 
         messages = render_prompt(plan, plan_input)
         tool_schemas = deps.tools.schemas(plan.allowed_tools)
-        tool_ctx = ToolContext(repo=repo, conversation=conv, turn_id=turn_id, owner=owner, fence=fence)
+        tool_ctx = ToolContext(repo=repo, conversation=conv, turn_id=turn_id, owner=owner, fence=fence,
+                               retriever=deps.retriever, index_version=pinned)
         iteration = 0
         while True:
             iteration += 1
@@ -231,7 +251,7 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
                     )
                 else:
                     try:
-                        result = tool.execute(tc.arguments, tool_ctx)
+                        result = await tool.execute(tc.arguments, tool_ctx)
                     except Exception as exc:
                         log.warning("turn_id=%s tool=%s error=%s", turn_id, tc.name, exc)
                         result = ToolResult(content=json.dumps({"error": str(exc)}, ensure_ascii=False),

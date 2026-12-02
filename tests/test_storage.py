@@ -210,6 +210,6 @@ def test_seed_idempotent_and_manifest(db_path):
     h1 = repo.get_meta("seed_manifest_hash")
     h2 = load_seed(repo, SEED_PATH, HMAC_KEY)
     assert h1 == h2
-    assert len(repo.get_snippets("t-quadratic")) == 7
+    assert len(repo.list_topic_chunks("t-quadratic", repo.latest_chunker_version("t-quadratic"))) == 7
     assert len(repo.get_questions("t-quadratic")) == 6
     repo.close()

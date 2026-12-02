@@ -64,15 +64,7 @@ def load_seed(
         )
     for t in seed["topics"]:
         repo.con.execute("INSERT OR IGNORE INTO topics(id, title) VALUES(?,?)", (t["id"], t["title"]))
-    for m in seed["materials"]:
-        repo.con.execute(
-            "INSERT OR IGNORE INTO material_snippets(id, topic_id, title, content, keywords, content_hash, created_at) "
-            "VALUES(?,?,?,?,?,?,?)",
-            (_hmac_id(hmac_key, m["content"]), m["topic_id"], m["title"], m["content"],
-             json.dumps(m["keywords"], ensure_ascii=False), _sha256(m["content"]), now_iso()),
-        )
     # RAG single-authority path: presets -> documents + chunks.
-    # legacy material_snippets above kept as transitional compat until executor rewires (#22).
     by_topic: dict[str, list] = {}
     for m in seed["materials"]:
         by_topic.setdefault(m["topic_id"], []).append(m)

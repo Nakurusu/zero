@@ -13,16 +13,6 @@ CREATE TABLE IF NOT EXISTS topics (
     title TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS material_snippets (
-    id           TEXT PRIMARY KEY,
-    topic_id     TEXT NOT NULL REFERENCES topics(id),
-    title        TEXT NOT NULL,
-    content      TEXT NOT NULL,
-    keywords     TEXT NOT NULL,
-    content_hash TEXT NOT NULL,
-    created_at   TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS questions (
     id              TEXT PRIMARY KEY,
     topic_id        TEXT NOT NULL REFERENCES topics(id),
