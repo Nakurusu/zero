@@ -4,12 +4,12 @@
 > 初期部署：单机 gunicorn + UvicornWorker 多进程、SQLite(WAL)。标注「设计」的能力不在 Q2 构建范围（Q2 = 可运行实现集）。
 
 **1. 模块划分与执行流程**
-模块与接口：HTTP API(FastAPI)；并发闸 TurnSlot(`claim`，终态隐式释放槽)；策略子系统 Config/Registry/Planner(`plan(PlanInput)→TurnPlan`)/ContextBuilder/Fallback；执行器 TurnRunner(`run_turn`+任务注册表)+ModelClient(`stream_chat`)+ToolRegistry；流式 DeltaChannel(`publish/subscribe`，offset 回放)；持久化 Repositories+SQLite（fenced 写）；恢复 Recovery(`reclaim_now`+心跳/周期 reaper)。**主干单向**：API→并发闸→策略→执行器→(模型/工具/流式/持久化)；查询路径 API→Repo 直读、不经执行器。**策略是纯规划器**（无 IO/时钟/随机/env），只产出 TurnPlan；执行器统一跑循环、流式、持久化。
+模块与接口：HTTP API(FastAPI)；并发闸 TurnSlot(`claim`，终态隐式释放槽)；策略子系统 Config/Registry/Planner(`plan(PlanInput)→TurnPlan`)/ContextBuilder/Fallback；执行器 TurnRunner(`run_turn`+任务注册表)+ModelClient(`stream_chat`)+ToolRegistry；**检索 Retriever(读 RAG 索引,租户+版本校验)+索引构建 indexer(后台,可续跑+原子换版)**；流式 DeltaChannel(`publish/subscribe`，offset 回放)；持久化 Repositories+SQLite（fenced 写）；恢复 Recovery(`reclaim_now`+心跳/周期 reaper)。**主干单向**：API→并发闸→策略→执行器→(模型/工具/流式/持久化)；查询路径 API→Repo 直读、不经执行器。**策略是纯规划器**（无 IO/时钟/随机/env），只产出 TurnPlan；执行器统一跑循环、流式、持久化。
 一次请求依次经过五站：① 上下文构建（executor 装载候选）→ ② 策略选择（plan 在池内选上下文/指令/工具）→ ③ 模型与工具调用（模型↔工具循环）→ ④ 数据持久化（占位/部分/最终/审计）→ ⑤ 流式响应（增量→SSE）。流程：抢槽短事务(user msg+assistant 占位+seq)→解析 planned→plan→[异常回退 default]→模型↔工具→增量 SSE→刷部分/最终+审计→终态释放槽。
 
 **2. 数据与状态管理**
 权威源：**DB 为消息/轮次/审计/学习状态唯一权威**；材料原文权威、解析/索引为可重建派生；内存流缓冲仅瞬态。四类：①材料原文+派生分块索引（**Q2 无原文文件，预置片段以 DB 为权威**；对象存储/解析/向量为设计）②messages/turns ③learning_state（可变）/答题记录（append-only）④turn 审计（planned/actual、model_calls/tool_calls/turn_context，append-only）。
-**完整历史≠模型上下文**：历史全量存 DB；每轮上下文由 ContextBuilder 选出（token 预算+条数兜底、轮原子、排除 partial/未完成轮）+材料（工具为主、预选≤3）+学习状态 digest，以**纯引用**写 turn_context（含工具取回 refs，覆盖模型实际所见）。**超窗**：Q2 旧轮不进入上下文、完整历史仍可查；滚动摘要(P2)与向量 top-k(设计)为演进，Q2 不实现。
+**完整历史≠模型上下文**：历史全量存 DB；每轮上下文由 ContextBuilder 选出（token 预算+条数兜底、轮原子、排除 partial/未完成轮）+材料（**RAG 检索 top-k 进候选池**、预选≤3）+学习状态 digest，以**纯引用**写 turn_context（含工具取回 refs，覆盖模型实际所见）。**RAG 索引为派生可重建**（documents 权威；chunks/embeddings/index 派生；擦除 purge+重建换版）。**超窗**：Q2 旧轮不进入上下文、完整历史仍可查；滚动摘要(P2)与向量 top-k(设计)为演进，Q2 不实现。
 
 **3. 并发与故障处理**
 并发：每对话**整轮串行**，running 槽部分唯一索引；**先抢槽再落库 user msg**→seq 顺序=执行顺序→成对有序不交错(T3)；跨进程 WAL+busy_timeout 保证原子；等待 poll+超时 **409(conversation_busy, Retry-After)**。**幂等先于等待**：同 `client_msg_id` 先查已有 turn 直接返回，不排队（否则重试会等自己）。重试分两种：传输层（同 id→返回原 turn）与业务层（新 turn+`parent_turn_id`，禁终态复活）。

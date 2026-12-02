@@ -30,6 +30,7 @@ Zero 是一个面向学习陪伴场景的后端对话服务：学生在话题下
 - **恢复**：instance UUID + 心跳新鲜度回收 stale-owner 的 running 轮次 → interrupted，区分全量与滚动重启、不误杀兄弟进程；回收后 stale owner 写入被 fencing 拒绝。
 - **评估**：eval_runs 以 run_id + seed_manifest_hash 标记运行，直读审计生成逐轮记录与策略对比表。
 - **并发**：每对话至多一个 running（部分唯一索引）；同 client_msg_id 幂等去重，重试返回已有轮次。
+- **RAG**：①装载候选含检索（Retriever 读索引，租户+版本校验）；③工具可反应式检索；后台索引构建（documents→chunk→embed→原子换版）写索引；索引为派生可重建，擦除 purge+换版。
 
 ---
 
