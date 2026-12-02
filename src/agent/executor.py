@@ -16,9 +16,9 @@ from .channel import DeltaChannel
 from .config import Settings
 from .context import HistoryTurn, PlanInput, StrategyConfig, TurnPlan
 from .model_client import Delta, Finish, ModelError, ToolCall, Usage
-from .storage.repo import Repo
+from .storage.repo import DbBusyError, Repo
 from .strategies import DefaultStrategyFailed, StrategyRegistry, make_validator, plan_with_fallback
-from .tools import ToolContext, ToolRegistry, ToolResult
+from .tools import ToolContext, ToolRegistry, ToolResult, _keyword_fallback, _meta
 
 logger = logging.getLogger("agent.executor")
 
@@ -32,6 +32,13 @@ class ExecutorDeps:
     model: object  # ModelClient seam: stream_chat(messages, tools) -> AsyncIterator[Event]
     channel: DeltaChannel
     instance_uuid: str
+    retriever: object | None = None  # Retriever seam; None => keyword degrade
+
+
+def _candidate(chunk: dict) -> dict:
+    m = _meta(chunk)
+    return {"id": chunk["id"], "title": m.get("title", ""), "content": chunk["text"],
+            "keywords": m.get("keywords", [])}
 
 
 def render_prompt(plan: TurnPlan, plan_input: PlanInput) -> list[dict]:
@@ -75,20 +82,28 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
     def publish(type_: str, data: dict) -> None:
         deps.channel.publish(turn_id, type_, data)
 
+    def schedule_discard() -> None:
+        # Grace window lets in-flight SSE subscribers drain the terminal event
+        # before the replay buffer is freed (bounds peak memory).
+        asyncio.get_running_loop().call_later(30.0, deps.channel.discard, turn_id)
+
     def fence_lost() -> None:
         log.warning("turn_id=%s ownership lost (reclaimed), aborting without writes", turn_id)
         publish("interrupted", {"turn_id": turn_id, "reason": "reclaimed"})
+        schedule_discard()
 
     def fail(error_code: str, fallback_reason: str | None = None) -> None:
         repo.finalize_turn(turn_id, owner, fence, status="failed",
                            error_code=error_code, fallback_reason=fallback_reason)
         log.info("turn_id=%s failed error_code=%s", turn_id, error_code)
         publish("error", {"turn_id": turn_id, "error_code": error_code})
+        schedule_discard()
 
     def interrupt(reason: str) -> None:
         repo.finalize_turn(turn_id, owner, fence, status="interrupted", interrupt_reason=reason)
         log.info("turn_id=%s interrupted reason=%s", turn_id, reason)
         publish("interrupted", {"turn_id": turn_id, "reason": reason})
+        schedule_discard()
 
     def still_owner() -> bool:
         ctl = repo.turn_control(turn_id)
@@ -105,11 +120,23 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
         ]
         user_message = next(m["content"] for m in repo.turn_messages(turn_id) if m["role"] == "user")
         ls = repo.get_learning_state(conv["user_id"], conv["topic_id"])
+        topic = conv["topic_id"]
+        ready = repo.get_ready_index(topic)
+        pinned = ready["index_version"] if ready else None
+        if deps.retriever is not None and pinned is not None:
+            hits = await deps.retriever.retrieve(
+                topic, user_message, top_k=settings.retrieve_top_k, turn_id=turn_id,
+                conversation_id=conv["id"], source="preselect", pinned_version=pinned)
+            candidates = [_candidate(c) for c in repo.get_chunks_by_ids([h.chunk_id for h in hits])]
+        else:
+            repo.record_retrieval_event(topic, user_message, [], "preselect", turn_id, conv["id"],
+                                        None, degraded=True)
+            candidates = [_candidate(c) for c in _keyword_fallback(repo, topic, user_message)]
         plan_input = PlanInput(
             user_message=user_message,
             history=history,
             learning_digest=json.loads(ls["digest"]) if ls else None,
-            material_candidates=repo.get_snippets(conv["topic_id"]),
+            material_candidates=candidates,
             question_bank=repo.get_questions(conv["topic_id"]),
             conversation_meta={"conversation_id": conv["id"], "topic_id": conv["topic_id"],
                                "user_id": conv["user_id"]},
@@ -148,7 +175,8 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
 
         messages = render_prompt(plan, plan_input)
         tool_schemas = deps.tools.schemas(plan.allowed_tools)
-        tool_ctx = ToolContext(repo=repo, conversation=conv, turn_id=turn_id, owner=owner, fence=fence)
+        tool_ctx = ToolContext(repo=repo, conversation=conv, turn_id=turn_id, owner=owner, fence=fence,
+                               retriever=deps.retriever, index_version=pinned)
         iteration = 0
         while True:
             iteration += 1
@@ -223,7 +251,7 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
                     )
                 else:
                     try:
-                        result = tool.execute(tc.arguments, tool_ctx)
+                        result = await tool.execute(tc.arguments, tool_ctx)
                     except Exception as exc:
                         log.warning("turn_id=%s tool=%s error=%s", turn_id, tc.name, exc)
                         result = ToolResult(content=json.dumps({"error": str(exc)}, ensure_ascii=False),
@@ -250,6 +278,7 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
             return
         log.info("turn_id=%s completed calls=%s chars=%s", turn_id, call_seq, len(accumulated))
         publish("done", {"turn_id": turn_id, "status": "completed"})
+        schedule_discard()
 
     except ModelError as exc:
         log.warning("turn_id=%s model_error=%s", turn_id, exc)
@@ -257,6 +286,9 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
     except asyncio.CancelledError:
         interrupt("drain_timeout")
         raise
+    except DbBusyError:
+        log.warning("turn_id=%s db_busy after retries", turn_id)
+        fail("db_busy")
     except Exception:
         log.exception("turn_id=%s internal_error", turn_id)
         fail("internal_error")

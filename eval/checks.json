@@ -29,6 +29,21 @@
       "name": "ask_question_uses_bank_id",
       "description": "ask_question 使用的 question_id 必须命中预置题库（result_ref.valid）。",
       "scope": "含 ask_question 的轮次（无则空真）"
+    },
+    {
+      "name": "retrieval_hit",
+      "description": "本轮 preselect 检索命中共享 ready 索引（同 index_version、非降级、top_k 非空）。",
+      "scope": "all turns（评估强制 index ready）"
+    },
+    {
+      "name": "grounding",
+      "description": "turn_context 的 chunk 引用非空且均可解析到现存 chunk（模型实际见到检索材料）。",
+      "scope": "all turns"
     }
+  ],
+  "retrieval_gold": [
+    {"query": "韦达定理 两根之和 两根之积", "gold_title": "韦达定理"},
+    {"query": "判别式 实数根 情况", "gold_title": "判别式"},
+    {"query": "因式分解 十字相乘", "gold_title": "因式分解法"}
   ]
 }

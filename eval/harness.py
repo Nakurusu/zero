@@ -11,8 +11,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import shutil
 import sys
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,8 +25,25 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
 from agent.config import Settings
+from agent.embedder import OpenAICompatEmbedder
+from agent.indexer import build_index
+from agent.retriever import Retriever
 from agent.storage import Repo, load_seed
 from tests.server import Server, create_conversation, run_stream
+
+
+def build_snapshot(seed_path, cases_path, out_path, embedder, hmac_key: str = "agent-seed-v1") -> Path:
+    """Build the index ONCE into a snapshot DB; both eval runs copy it (same index_version)."""
+    repo = Repo(out_path)
+    load_seed(repo, seed_path, hmac_key, cases_path)
+
+    async def _build() -> None:
+        for (tid,) in repo.con.execute("SELECT id FROM topics").fetchall():
+            await build_index(repo, embedder, tid)
+        await embedder.close()  # close in the SAME loop that used it (httpx client is loop-bound)
+    asyncio.run(_build())
+    repo.close()
+    return Path(out_path)
 
 
 def _now() -> str:
@@ -162,6 +182,7 @@ def run_eval(
     run_id: str | None = None,
     case_filter: list[str] | None = None,
     settings: Settings | None = None,
+    snapshot: Path | None = None,
 ) -> dict:
     settings = settings or Settings.from_env()
     assert settings.api_key, "API_KEY missing (.env)"
@@ -177,12 +198,14 @@ def run_eval(
     run_dir.mkdir(parents=True, exist_ok=True)
     db_path = run_dir / "run.db"
 
-    repo = Repo(db_path)
-    manifest = load_seed(repo, seed_path, settings.seed_hmac_key, cases_path)
+    if snapshot is not None:
+        shutil.copyfile(snapshot, db_path)
+        repo = Repo(db_path)
+        manifest = repo.get_meta("seed_manifest_hash")
+    else:
+        repo = Repo(db_path)
+        manifest = load_seed(repo, seed_path, settings.seed_hmac_key, cases_path)
     strategy_versions = {a["strategy"]: a["version"] for a in arms}
-    repo.create_eval_run(run_id, manifest, settings.model_params.model,
-                         settings.model_params.as_dict(), strategy_versions,
-                         str(checks_doc["checks_version"]))
     repo.close()
 
     server = Server(db_path, extra_env={"AGENT_SLOT_WAIT_TIMEOUT": "10"}).start()
@@ -191,6 +214,19 @@ def run_eval(
     started = _now()
     try:
         marker_repo = Repo(db_path)
+        topic = cases_doc["topic_id"]
+        for _ in range(120):  # eval forces a READY shared index; never degrade
+            if marker_repo.get_ready_index(topic):
+                break
+            time.sleep(0.5)
+        idx = marker_repo.get_ready_index(topic)
+        if idx is None:
+            raise RuntimeError("eval requires a ready index; build a snapshot first")
+        index_version = idx["index_version"]
+        marker_repo.create_eval_run(run_id, manifest, settings.model_params.model,
+                                    settings.model_params.as_dict(), strategy_versions,
+                                    str(checks_doc["checks_version"]),
+                                    index_version, idx["chunker_version"], idx["embedder_version"])
         for arm in arms:
             for case in cases:
                 conv_id = create_conversation(server.base_url, arm["strategy"], arm["version"], arm["user"])
@@ -212,6 +248,19 @@ def run_eval(
                     ]
                     checks = run_checks(turn["actual_strategy"] or turn["planned_strategy"],
                                         turn_index, tool_calls, enabled)
+                    if "retrieval_hit" in enabled:
+                        ev = marker_repo.con.execute(
+                            "SELECT index_version, degraded, top_k FROM retrieval_events "
+                            "WHERE turn_id=? AND source='preselect' ORDER BY id LIMIT 1", (turn_id,)).fetchone()
+                        ok = bool(ev) and ev["degraded"] == 0 and ev["index_version"] == index_version \
+                            and bool(json.loads(ev["top_k"]))
+                        checks.append({"check_name": "retrieval_hit", "passed": int(ok),
+                                       "detail": f"index={ev['index_version'] if ev else None} "
+                                                 f"degraded={ev['degraded'] if ev else None}"})
+                    if "grounding" in enabled:
+                        tc = marker_repo.get_turn_context(turn_id)
+                        ok = bool(tc) and all(marker_repo.get_chunk(c["snippet_id"]) is not None for c in tc)
+                        checks.append({"check_name": "grounding", "passed": int(ok), "detail": f"refs={len(tc)}"})
                     for c in checks:
                         c.update({"run_id": run_id, "case_id": case["case_id"],
                                   "turn_index": turn_index, "strategy": turn["actual_strategy"] or turn["planned_strategy"]})
@@ -238,6 +287,23 @@ def run_eval(
                     })
                     print(f"[{run_id}] {arm['strategy']} {case['case_id']} t{turn_index}: "
                           f"{turn['status']} tools={[t['tool_name'] for t in tool_calls]}")
+        gold = checks_doc.get("retrieval_gold", [])
+        recall = None
+        if gold:
+            emb = OpenAICompatEmbedder(settings)
+            retr = Retriever(marker_repo, emb, top_k=5)
+
+            async def _probe() -> int:
+                hitn = 0
+                for g in gold:
+                    hits = await retr.retrieve(topic, g["query"], top_k=5)
+                    chunks = marker_repo.get_chunks_by_ids([h.chunk_id for h in hits])
+                    titles = [json.loads(c["meta"]).get("title") for c in chunks]
+                    if g["gold_title"] in titles:
+                        hitn += 1
+                await emb.close()
+                return hitn
+            recall = round(asyncio.run(_probe()) / len(gold), 3)
         marker_repo.finish_eval_run(run_id)
         marker_repo.close()
     finally:
@@ -252,6 +318,10 @@ def run_eval(
         "strategy_versions": strategy_versions,
         "checks_version": checks_doc["checks_version"],
         "cases_version": cases_doc["cases_version"],
+        "index_version": index_version,
+        "chunker_version": idx["chunker_version"],
+        "embedder_version": idx["embedder_version"],
+        "recall_at_k": recall,
         "case_ids": [c["case_id"] for c in cases],
         "started_at": started,
         "finished_at": _now(),
@@ -276,9 +346,11 @@ def main() -> None:
     parser.add_argument("--out", default=str(ROOT / "eval" / "runs"))
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--case", action="append", default=None, help="restrict to case_id (repeatable)")
+    parser.add_argument("--snapshot", default=None, help="shared built-index DB snapshot; both runs copy it")
     args = parser.parse_args()
     run_eval(Path(args.cases), Path(args.checks), Path(args.seed), Path(args.out),
-             run_id=args.run_id, case_filter=args.case)
+             run_id=args.run_id, case_filter=args.case,
+             snapshot=Path(args.snapshot) if args.snapshot else None)
 
 
 if __name__ == "__main__":

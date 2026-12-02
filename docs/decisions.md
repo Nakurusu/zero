@@ -833,7 +833,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - 后果：写路径多一列条件+0 行检测分支；存储层 fencing 单测（回收后 stale 写被拒）。
 
 ### 默认参数（生效，可 env 覆盖）
-心跳 1s/TTL 5s（测试缩短）、drain 10s、抢槽 poll 150ms/超时 30s→409、刷盘节流 500ms、窗口 3000 token+20 轮兜底、预选≤3、工具循环上限 8、gunicorn workers=2/graceful_timeout 90s/max_requests 关/不 preload。估算器=字符启发式（CJK≈1 token/字、其余≈4 字符/token）版本固定；实际计量以 API usage 为准。种子主题=初中数学·一元二次方程，题库+材料片段含答案键。
+心跳 1s/TTL 10s（测试缩短）、drain 60s、busy_timeout 300ms+3 次退避重试、抢槽 poll 150ms(±50% jitter)/超时 30s→409(Retry-After 1–3 随机)、刷盘节流 500ms、窗口 3000 token+20 轮兜底、预选≤3、工具循环上限 8、gunicorn workers=2/graceful_timeout 90s/max_requests 关/不 preload。估算器=字符启发式（CJK≈1 token/字、其余≈4 字符/token）版本固定；实际计量以 API usage 为准。种子主题=初中数学·一元二次方程，题库+材料片段含答案键。
 
 ### 模型/端点与命名更新（2026-11-22，用户指令，覆盖 D-model 对应子项）
 - 模型 **qwen3.8-flash**、端点 **https://maas.qianwenaiapi.com/compatible-mode/v1**（OpenAI 兼容协议与适配器设计不变）；密钥 env **API_KEY**（用户指定唯一名，弃 DASHSCOPE_API_KEY/QWEN_API_KEY）。
@@ -843,8 +843,29 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - explain-first 指令显式化：答错后**必须调用 provide_explanation**、只有用户实际作答后才 judge_answer（禁自问自答）。起因：harness 验证发现模型以纯文本讲解不调行为工具、首轮自问自答→检查失败（D8.4 已接受风险的实例）。
 - 版本处理：官方两跑尚未执行，无已发布基线依赖旧指令，故保持 v1 定稿；两官方 run 使用同一最终版本（E2/E6 一致性不受影响）。此后若再改策略行为则升版本。
 
+### 高峰止血（2026-11-29，用户批准，分钟级改动）
+- **C 锁错优雅化**：`try_claim` 捕 `OperationalError`→返回 busy（槽等待而非 500）；写方法（write_plan/flush/append_*/finalize/reclaim）加 `_locked_retry`（3 次退避 50/100/200ms），耗尽抛 `DbBusyError`→执行器标 `failed(db_busy)` 而非 internal_error；reaper 遇 DbBusy 跳过本周期。
+- **B 止血**：`busy_timeout` 10s→**300ms**（配上述重试）；**心跳挪独立线程+独立连接**（事件循环饱和不再饿死心跳→避免误回收健康轮次）。
+- **E 缓冲淘汰**：终态后 `call_later(30s, channel.discard)`（30s 宽限让在途 SSE 订阅排空终态事件），限高峰内存增长。
+- **H 参数**：drain 10s→**60s**、心跳 TTL 5s→**10s**（容忍高峰 loop 抖动与在途长轮）。
+- **D 去同步化**：Retry-After 固定 1→**1–3 随机**；槽轮询间隔加 ±50% jitter，打散等待者/重试风暴。
+- 仍缺（未做，属 50×）：全局准入/队列削峰、DB off-loop、分页、饱和指标。
+
+### 模型切换（2026-12-02，用户指令）
+- 生成模型默认 **qwen3.8-flash → deepseek-v4.1-flash**；API_KEY 与端点不变；嵌入模型不变（text-embedding-v3）。历史归档 run 各自记录当时模型（qwen），新 run 记 deepseek；跨模型对比需另跑，不与旧归档混比。
+
 ### 工程环境
 conda 环境 `zero`（Python 3.11）；pip 装包；收尾 pip freeze 导出 requirements.txt 保复现。
+
+---
+
+## D9 RAG（已决策 2026-12-01，定稿见 docs/rag-design.md）
+
+状态：已决策（七问裁决 + P0 加减 + 评估快照修正）；未实现。
+- 嵌入=API(记 model+dim)；向量=numpy 暴力(sqlite-vec 留 seam)；P0 预置-only 走同管线(上传/PDF=P1)；rerank=P1；派生必须 purge；material_snippets 迁 documents/chunks 单一权威；降级=关键词兜底+retrieval_degraded 但评估强制 index ready。
+- P0 加：retrieval_events 审计、index_version 每查询跨 worker 校验、chunk 版本化(保历史引用)、embed_status+可续跑构建、租户(topic)过滤。减：sqlite-vec/PDF/上传/rerank/BM25。
+- 评估：构建一次→快照 DB→两跑同 index_version（不重 embed），保 E2。
+- 集成：检索 IO 在 executor、选择纯在策略、引用纯在审计；EmbedderClient/Retriever/Repo seam 留 P1。
 
 ---
 

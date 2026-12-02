@@ -43,7 +43,7 @@ def _assert_complete(recs, checks, summary):
         assert isinstance(r["latency_ms"], int)
         assert isinstance(r["tool_count"], int)
         assert isinstance(r["checks"], list) and r["checks"]
-    assert len(checks) == 22
+    assert len(checks) == 34  # 22 behavior + 2 rag checks (retrieval_hit/grounding) x 6 turns
     for strategy, agg in summary["strategies"].items():
         sc = [c for c in checks if c["strategy"] == strategy]
         assert agg["turns"] == sum(1 for r in recs if r["actual_strategy"] == strategy)
@@ -54,11 +54,23 @@ def _assert_complete(recs, checks, summary):
 
 
 def test_t5_repeatable_eval(tmp_path):
+    import asyncio
+
+    from agent.config import Settings
+    from agent.embedder import OpenAICompatEmbedder
+    from eval.harness import build_snapshot
+
+    settings = Settings.from_env()
+    emb = OpenAICompatEmbedder(settings)
+    snap = tmp_path / "snap.db"
+    build_snapshot(SEED, CASES, snap, emb, settings.seed_hmac_key)  # consumes+closes emb in-loop
+
     out = tmp_path / "runs"
-    s1 = run_eval(CASES, CHECKS, SEED, out, case_filter=["case-1"])
-    s2 = run_eval(CASES, CHECKS, SEED, out, case_filter=["case-1"])
+    s1 = run_eval(CASES, CHECKS, SEED, out, case_filter=["case-1"], snapshot=snap)
+    s2 = run_eval(CASES, CHECKS, SEED, out, case_filter=["case-1"], snapshot=snap)
 
     assert s1["run_id"] != s2["run_id"]
+    assert s1["index_version"] == s2["index_version"]  # shared snapshot, no re-embed
     for key in ("seed_manifest_hash", "model_id", "params", "strategy_versions",
                 "checks_version", "cases_version", "case_ids"):
         assert s1[key] == s2[key], f"config drift in {key}"

@@ -13,9 +13,12 @@ from pydantic import BaseModel, Field
 
 from .channel import DeltaChannel
 from .config import Settings
+from .embedder import OpenAICompatEmbedder
 from .executor import ExecutorDeps, run_turn
+from .indexer import start_build_thread
 from .model_client import OpenAICompatClient
 from .recovery import Recovery, TaskRegistry
+from .retriever import Retriever
 from .slot import ConversationBusy, TurnSlot
 from .storage.repo import Repo
 from .strategies import StrategyRegistry, default_registry
@@ -105,13 +108,18 @@ def create_app(
         recovery.reclaim_now()
         channel = DeltaChannel()
         runner = TaskRegistry()
+        embedder = OpenAICompatEmbedder(settings)
+        retriever = Retriever(repo, embedder, top_k=settings.retrieve_top_k)
         deps = ExecutorDeps(repo, settings, strategy_registry, tool_registry,
-                            OpenAICompatClient(settings), channel, instance)
+                            OpenAICompatClient(settings), channel, instance, retriever=retriever)
+        for (tid,) in repo.con.execute("SELECT id FROM topics").fetchall():
+            if settings.index_build_on_startup and repo.get_ready_index(tid) is None:
+                start_build_thread(settings.db_path, lambda: OpenAICompatEmbedder(settings), tid)
         app.state.deps = deps
         app.state.slot = TurnSlot(repo, settings)
         app.state.runner = runner
         app.state.instance = instance
-        hb = asyncio.create_task(recovery.heartbeat_loop())
+        recovery.start_heartbeat_thread()
         reaper = asyncio.create_task(recovery.reaper_loop())
         try:
             yield
@@ -121,9 +129,10 @@ def create_app(
                 task.cancel()
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
-            hb.cancel()
+            recovery.stop_heartbeat()
             reaper.cancel()
             await deps.model.close()
+            await embedder.close()
             repo.close()
 
     app = FastAPI(title="Teaching Agent Conversation Service", lifespan=lifespan)

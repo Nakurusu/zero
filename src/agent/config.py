@@ -18,7 +18,7 @@ def _load_dotenv(path: Path) -> None:
 
 @dataclass(frozen=True)
 class ModelParams:
-    model: str = "qwen3.8-flash"
+    model: str = "deepseek-v4.1-flash"
     temperature: float = 0.7
     max_tokens: int = 2048
     top_p: float = 0.9
@@ -37,16 +37,20 @@ class Settings:
     api_key: str = ""
     base_url: str = "https://maas.qianwenaiapi.com/compatible-mode/v1"
     model_params: ModelParams = ModelParams()
+    embed_model: str = "text-embedding-v3"
+    embed_dim: int = 1024
     db_path: Path = Path("data/agent.db")
     heartbeat_interval: float = 1.0
-    heartbeat_ttl: float = 5.0
-    drain_deadline: float = 10.0
+    heartbeat_ttl: float = 10.0
+    drain_deadline: float = 60.0
     slot_poll_interval: float = 0.15
     slot_wait_timeout: float = 30.0
     partial_flush_interval: float = 0.5
     history_token_budget: int = 3000
     history_max_turns: int = 20
     preselect_cap: int = 3
+    retrieve_top_k: int = 8
+    index_build_on_startup: bool = True
     max_tool_iterations: int = 8
     default_strategy: str = "explain-first"
     default_strategy_version: int = 1
@@ -69,21 +73,25 @@ class Settings:
             api_key=e("API_KEY", ""),
             base_url=e("AGENT_BASE_URL", cls.base_url),
             model_params=ModelParams(
-                model=e("AGENT_MODEL", "qwen3.8-flash"),
+                model=e("AGENT_MODEL", "deepseek-v4.1-flash"),
                 temperature=f("AGENT_TEMPERATURE", 0.7),
                 max_tokens=i("AGENT_MAX_TOKENS", 2048),
                 top_p=f("AGENT_TOP_P", 0.9),
             ),
+            embed_model=e("AGENT_EMBED_MODEL", "text-embedding-v3"),
+            embed_dim=i("AGENT_EMBED_DIM", 1024),
             db_path=Path(e("AGENT_DB_PATH", "data/agent.db")),
             heartbeat_interval=f("AGENT_HEARTBEAT_INTERVAL", 1.0),
-            heartbeat_ttl=f("AGENT_HEARTBEAT_TTL", 5.0),
-            drain_deadline=f("AGENT_DRAIN_DEADLINE", 10.0),
+            heartbeat_ttl=f("AGENT_HEARTBEAT_TTL", 10.0),
+            drain_deadline=f("AGENT_DRAIN_DEADLINE", 60.0),
             slot_poll_interval=f("AGENT_SLOT_POLL_INTERVAL", 0.15),
             slot_wait_timeout=f("AGENT_SLOT_WAIT_TIMEOUT", 30.0),
             partial_flush_interval=f("AGENT_PARTIAL_FLUSH_INTERVAL", 0.5),
             history_token_budget=i("AGENT_HISTORY_TOKEN_BUDGET", 3000),
             history_max_turns=i("AGENT_HISTORY_MAX_TURNS", 20),
             preselect_cap=i("AGENT_PRESELECT_CAP", 3),
+            retrieve_top_k=i("AGENT_RETRIEVE_TOP_K", 8),
+            index_build_on_startup=e("AGENT_INDEX_BUILD_ON_STARTUP", "1") not in ("0", "false", "no"),
             max_tool_iterations=i("AGENT_MAX_TOOL_ITERATIONS", 8),
             default_strategy=e("AGENT_DEFAULT_STRATEGY", "explain-first"),
             default_strategy_version=i("AGENT_DEFAULT_STRATEGY_VERSION", 1),

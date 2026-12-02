@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
+import threading
 
 from .config import Settings
-from .storage.repo import Repo
+from .storage.repo import DbBusyError, Repo, now_iso
 
 logger = logging.getLogger("agent.recovery")
 
@@ -38,17 +40,43 @@ class Recovery:
         self.repo = repo
         self.settings = settings
         self.instance_uuid = instance_uuid
+        self._hb_stop = threading.Event()
+        self._hb_thread: threading.Thread | None = None
 
     def reclaim_now(self, reason: str = "process_restart") -> list[str]:
-        ids = self.repo.reclaim_stale(self.settings.heartbeat_ttl, reason)
+        try:
+            ids = self.repo.reclaim_stale(self.settings.heartbeat_ttl, reason)
+        except DbBusyError:
+            logger.warning("reclaim skipped this cycle: database busy")
+            return []
         for turn_id in ids:
             logger.info("reclaimed orphan turn_id=%s reason=%s", turn_id, reason)
         return ids
 
-    async def heartbeat_loop(self) -> None:
-        while True:
-            self.repo.heartbeat(self.instance_uuid)
-            await asyncio.sleep(self.settings.heartbeat_interval)
+    def start_heartbeat_thread(self) -> None:
+        """Heartbeat on a dedicated thread + connection so event-loop starvation
+        under peak load cannot delay it and trigger false stale reclaim."""
+        def worker() -> None:
+            con = sqlite3.connect(self.repo.db_path, timeout=0.3, isolation_level=None)
+            con.execute("PRAGMA busy_timeout=300")
+            while not self._hb_stop.is_set():
+                try:
+                    con.execute(
+                        "INSERT INTO worker_liveness(instance_uuid, last_heartbeat) VALUES(?, ?) "
+                        "ON CONFLICT(instance_uuid) DO UPDATE SET last_heartbeat=excluded.last_heartbeat",
+                        (self.instance_uuid, now_iso()),
+                    )
+                except sqlite3.OperationalError:
+                    pass  # next beat retries; TTL tolerates a missed beat
+                self._hb_stop.wait(self.settings.heartbeat_interval)
+            con.close()
+        self._hb_thread = threading.Thread(target=worker, daemon=True, name="agent-heartbeat")
+        self._hb_thread.start()
+
+    def stop_heartbeat(self) -> None:
+        self._hb_stop.set()
+        if self._hb_thread:
+            self._hb_thread.join(timeout=2)
 
     async def reaper_loop(self) -> None:
         while True:

@@ -13,16 +13,6 @@ CREATE TABLE IF NOT EXISTS topics (
     title TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS material_snippets (
-    id           TEXT PRIMARY KEY,
-    topic_id     TEXT NOT NULL REFERENCES topics(id),
-    title        TEXT NOT NULL,
-    content      TEXT NOT NULL,
-    keywords     TEXT NOT NULL,
-    content_hash TEXT NOT NULL,
-    created_at   TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS questions (
     id              TEXT PRIMARY KEY,
     topic_id        TEXT NOT NULL REFERENCES topics(id),
@@ -151,6 +141,9 @@ CREATE TABLE IF NOT EXISTS eval_runs (
     params             TEXT NOT NULL,
     strategy_versions  TEXT NOT NULL,
     checks_version     TEXT NOT NULL,
+    index_version      INTEGER,
+    chunker_version    TEXT,
+    embedder_version   TEXT,
     started_at         TEXT NOT NULL,
     finished_at        TEXT
 );
@@ -164,4 +157,89 @@ CREATE TABLE IF NOT EXISTS eval_check_results (
     check_name TEXT NOT NULL,
     passed     INTEGER NOT NULL,
     detail     TEXT
+);
+
+-- RAG (D9): documents authoritative; chunks/embeddings/index derived+rebuildable.
+CREATE TABLE IF NOT EXISTS documents (
+    id           TEXT PRIMARY KEY,
+    topic_id     TEXT NOT NULL REFERENCES topics(id),
+    title        TEXT NOT NULL,
+    source_uri   TEXT,
+    content_hash TEXT NOT NULL,
+    mime         TEXT,
+    page_count   INTEGER,
+    status       TEXT NOT NULL DEFAULT 'active',
+    created_at   TEXT NOT NULL,
+    deleted_at   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS chunks (
+    id              TEXT PRIMARY KEY,
+    document_id     TEXT NOT NULL REFERENCES documents(id),
+    topic_id        TEXT NOT NULL,
+    seq             INTEGER NOT NULL,
+    text            TEXT NOT NULL,
+    token_est       INTEGER,
+    meta            TEXT NOT NULL DEFAULT '{}',
+    chunker_version TEXT NOT NULL,
+    content_hash    TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    UNIQUE (document_id, chunker_version, seq)
+);
+
+CREATE TABLE IF NOT EXISTS embeddings (
+    chunk_id         TEXT NOT NULL REFERENCES chunks(id),
+    embedder_version TEXT NOT NULL,
+    model            TEXT NOT NULL,
+    dim              INTEGER NOT NULL,
+    vector           BLOB NOT NULL,
+    created_at       TEXT NOT NULL,
+    PRIMARY KEY (chunk_id, embedder_version)
+);
+
+CREATE TABLE IF NOT EXISTS index_meta (
+    topic_id         TEXT NOT NULL,
+    index_version    INTEGER NOT NULL,
+    chunker_version  TEXT NOT NULL,
+    embedder_version TEXT NOT NULL,
+    model            TEXT NOT NULL,
+    dim              INTEGER NOT NULL,
+    status           TEXT NOT NULL,
+    built_at         TEXT,
+    PRIMARY KEY (topic_id, index_version)
+);
+
+CREATE TABLE IF NOT EXISTS index_entries (
+    topic_id      TEXT NOT NULL,
+    index_version INTEGER NOT NULL,
+    chunk_id      TEXT NOT NULL,
+    PRIMARY KEY (topic_id, index_version, chunk_id)
+);
+
+CREATE TABLE IF NOT EXISTS index_builds (
+    topic_id         TEXT NOT NULL,
+    index_version    INTEGER NOT NULL,
+    chunker_version  TEXT NOT NULL,
+    embedder_version TEXT NOT NULL,
+    model            TEXT NOT NULL,
+    dim              INTEGER NOT NULL,
+    status           TEXT NOT NULL,
+    embedded_count   INTEGER NOT NULL DEFAULT 0,
+    total_count      INTEGER NOT NULL DEFAULT 0,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    PRIMARY KEY (topic_id, index_version)
+);
+
+CREATE TABLE IF NOT EXISTS retrieval_events (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id         TEXT,
+    conversation_id TEXT,
+    topic_id        TEXT NOT NULL,
+    query           TEXT NOT NULL,
+    index_version   INTEGER,
+    top_k           TEXT NOT NULL,
+    source          TEXT NOT NULL,
+    degraded        INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL
 );
