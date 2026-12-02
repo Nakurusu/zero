@@ -18,7 +18,7 @@ def _load_dotenv(path: Path) -> None:
 
 @dataclass(frozen=True)
 class ModelParams:
-    model: str = "qwen3.8-flash"
+    model: str = "deepseek-v4.1-flash"
     temperature: float = 0.7
     max_tokens: int = 2048
     top_p: float = 0.9
@@ -72,7 +72,7 @@ class Settings:
             api_key=e("API_KEY", ""),
             base_url=e("AGENT_BASE_URL", cls.base_url),
             model_params=ModelParams(
-                model=e("AGENT_MODEL", "qwen3.8-flash"),
+                model=e("AGENT_MODEL", "deepseek-v4.1-flash"),
                 temperature=f("AGENT_TEMPERATURE", 0.7),
                 max_tokens=i("AGENT_MAX_TOKENS", 2048),
                 top_p=f("AGENT_TOP_P", 0.9),
