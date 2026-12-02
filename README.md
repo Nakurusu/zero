@@ -15,6 +15,7 @@ Zero 是一个面向学习陪伴场景的后端对话服务：学生在话题下
 - **可插拔教学策略**：策略为纯规划器（指令/上下文/允许工具），注册表 + 版本管理 + 故障回退；新增策略不改存储/HTTP/执行器。
 - **工具调用**：材料查询 + 结构化行为工具（出题/讲解/判答），真实模型 tool-call 闭环。
 - **可重复评估**：固定用例 + 版本化检查项，直读审计出逐轮记录与策略对比表；每 run 状态隔离。
+- **RAG 检索增强**：原文→切块→嵌入→版本化索引→混合检索进上下文/工具；擦除 purge、租户隔离、跨 worker 版本校验、评估共享快照（P0 已实现，见下）。
 
 ## 架构图
 
@@ -94,6 +95,34 @@ SSE 事件：`turn_started` / `delta` / `tool` / 终止事件 `done`（completed
 - **显式取消**：cancel 端点写 DB 标志，owner 在 chunk 间检查中止 → `interrupted(user_cancel)`，保留 partial。
 - **重启**：instance UUID + 心跳新鲜度回收孤儿 running → `interrupted(process_restart)`，保留 partial、释放槽；滚动重启不误杀兄弟进程。**fencing**：回收后 stale owner 的一切写入（终态/刷盘/审计）被条件写拒绝，不会复活轮次。
 - **锁竞争**：SQLite 写锁冲突按 busy 处理（槽等待）或退避重试，重试耗尽标 `db_busy`，不误报内部错误。
+
+## RAG（检索增强生成）
+
+**P0 已实现**（设计见 [docs/rag-design.md](docs/rag-design.md)，任务 #18–25）：
+
+- **单一权威**：`documents`(原文元数据) → `chunks`(UUID 主键 + `UNIQUE(doc,chunker_version,seq)`，旧版本保留供历史引用)；legacy material_snippets 已移除。
+- **嵌入**：`EmbedderClient` seam，默认 OpenAI-compat API（`AGENT_EMBED_MODEL`/`AGENT_EMBED_DIM`），float32 LE + L2 归一（cosine≡点积）、维度不一致拒绝入库。
+- **索引**：`index_meta`(版本/状态) + `index_entries`(成员表)；单事务原子换版；`index_builds` 记 embed_status/进度，**可续跑**（已 embed 跳过）；旧版本保留到无在途 pin 再 GC。
+- **检索**：`Retriever` = 归一化向量点积(numpy) + 关键词/子串，RRF 融合；**租户=topic_id** 全程 scoped；每查询读 DB ready 版本、缓存按 (topic,version) 失效（跨 worker 不偏斜）；在途轮次 pin 版本；`retrieval_events` 审计。
+- **集成**：executor 装载候选经 Retriever（两策略同池保 E2）；`query_material` 轮中反应式检索；plan/turn_context 存 **chunk 纯引用**；无 ready index 降级关键词 + `retrieval_degraded`（**评估强制 ready 禁降级**）。
+- **擦除**：删 doc = tombstone + **purge 派生**(chunks/embeddings/entries 全版本) + 触发重建 bump index_version；删话题级联 + cancel 在途；历史引用解析为空。
+- **评估**：`scripts/make_eval_snapshot.py` 构建一次 → `eval/harness.py --snapshot` 两跑拷贝同快照（同 index_version、不重 embed）；检查含 retrieval_hit/grounding + recall@k。
+
+```bash
+python scripts/make_eval_snapshot.py --out eval/snapshot.db   # 构建共享索引快照（真实嵌入）
+python eval/harness.py --snapshot eval/snapshot.db            # 从快照跑评估
+```
+
+**P1 留 seam（未实现，只留接口/配置口）**：
+
+| 项 | seam | 现状 |
+|---|---|---|
+| 上传 + PDF/DOCX 解析 | ingestion pipeline | P0 预置走同管线；上传 API/解析未做 |
+| 重排 rerank | Retriever 融合后插槽 | 未做（top-k 后策略预选≤3） |
+| BM25 | Retriever 关键词路 | 现为子串/keyword_score；分词器定了再上 |
+| sqlite-vec / pgvector / 外部向量库 | Retriever + Repo | 现为 numpy 暴力；换实现只改注入 |
+| 索引队列/独立索引服务 | indexer/start_build_thread | 现为后台线程；规模化换队列 |
+| 饱和指标/分页 | API/observability | 未做 |
 
 ## 测试
 

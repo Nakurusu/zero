@@ -1,6 +1,6 @@
 # RAG 设计定稿（D9，2026-12-01 用户拍板）
 
-> 状态：已决策（七问 + P0 加减 + 评估快照修正）。未实现。实现按 P0 任务清单推进。
+> 状态：已决策（七问 + P0 加减 + 评估快照修正）。**P0 已实现（#18–25，2026-12-02，全套 72 测试绿）**；P1 留 seam 未实现。
 > 上游约束：D4 权威/派生+擦除优先、D5 策略纯、D6/B4 零改动扩展、D7 纯引用+tool-refs 入 turn_context、D8 审计=评估源、E2 同池、单机多进程 SQLite、高峰止血。
 
 ## 一、七问裁决
@@ -76,3 +76,18 @@
 ## 十、P0 任务清单（见任务系统）
 
 schema/数据模型 → EmbedderClient+chunker → 可续跑构建+原子换版 → Retriever(向量+子串,租户,版本校验) → executor/工具集成+retrieval 审计 → 擦除 purge → 评估快照+检索检查 → 测试。
+
+## 十一、实现状态（2026-12-02，P0 完成）
+
+| 决策/任务 | 状态 | 落地文件 |
+|---|---|---|
+| D9.1 / #18 数据模型+单一权威 | ✅ | storage/schema.sql(documents/chunks/embeddings/index_meta/index_entries/retrieval_events)、repo.py、seed.py |
+| D9.2 / #19 嵌入+chunker | ✅ | embedder.py(EmbedderClient/OpenAICompat/Fake)、chunker.py(chunk-v1) |
+| D9.3 / #20 可续跑+原子换版 | ✅ | indexer.py(build_index/start_build_thread)、index_builds 表 |
+| D9.4 / #21 检索+租户+版本校验 | ✅ | retriever.py(numpy 点积+keyword RRF、pin、缓存失效) |
+| D9.4 / #22 executor/工具集成+降级 | ✅ | executor.py、tools.py(async+retriever)、api.py(lifespan)；legacy snippets 移除 |
+| D9.5 / #23 擦除+传播 | ✅ | erasure.py(delete_document/delete_topic) |
+| D9.6 / #24 评估快照+检索检查 | ✅ | eval/harness.py(build_snapshot/--snapshot/force-ready/recall)、checks.json、scripts/make_eval_snapshot.py |
+| D9.7 / #25 测试+回归 | ✅ | tests/test_rag_*.py、test_eval_snapshot.py、test_eval_t5.py(快照)；72 绿 |
+
+**P1 留 seam（未实现）**：上传+PDF/DOCX 解析（ingestion pipeline 口）、rerank（Retriever 融合后插槽）、BM25（关键词路，现子串）、sqlite-vec/pgvector/外部向量库（Retriever+Repo 注入）、索引队列/独立服务（indexer 口）、饱和指标/分页（API 口）。均只留接口/配置口，不预造实现。
