@@ -223,6 +223,21 @@ CREATE TABLE IF NOT EXISTS index_entries (
     PRIMARY KEY (topic_id, index_version, chunk_id)
 );
 
+CREATE TABLE IF NOT EXISTS index_builds (
+    topic_id         TEXT NOT NULL,
+    index_version    INTEGER NOT NULL,
+    chunker_version  TEXT NOT NULL,
+    embedder_version TEXT NOT NULL,
+    model            TEXT NOT NULL,
+    dim              INTEGER NOT NULL,
+    status           TEXT NOT NULL,
+    embedded_count   INTEGER NOT NULL DEFAULT 0,
+    total_count      INTEGER NOT NULL DEFAULT 0,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    PRIMARY KEY (topic_id, index_version)
+);
+
 CREATE TABLE IF NOT EXISTS retrieval_events (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     turn_id         TEXT,

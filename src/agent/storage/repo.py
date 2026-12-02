@@ -631,3 +631,60 @@ class Repo:
             counts["chunks"] = self.con.execute(
                 f"DELETE FROM chunks WHERE id IN ({ph})", ids).rowcount
         return counts
+
+    # ---------- RAG build progress (resumable) ----------
+
+    def create_build(self, topic_id: str, index_version: int, chunker_version: str,
+                     embedder_version: str, model: str, dim: int, total: int) -> dict:
+        ts = now_iso()
+        self.con.execute(
+            "INSERT INTO index_builds(topic_id, index_version, chunker_version, embedder_version, model, dim, status, embedded_count, total_count, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?, 'pending', 0, ?, ?, ?)",
+            (topic_id, index_version, chunker_version, embedder_version, model, dim, total, ts, ts),
+        )
+        return self.get_build(topic_id, index_version)
+
+    def get_build(self, topic_id: str, index_version: int) -> dict | None:
+        return _row(self.con.execute(
+            "SELECT * FROM index_builds WHERE topic_id=? AND index_version=?", (topic_id, index_version)
+        ).fetchone())
+
+    def get_active_build(self, topic_id: str) -> dict | None:
+        return _row(self.con.execute(
+            "SELECT * FROM index_builds WHERE topic_id=? AND status IN ('pending','embedding','failed') "
+            "ORDER BY index_version DESC LIMIT 1", (topic_id,)
+        ).fetchone())
+
+    def update_build(self, topic_id: str, index_version: int, status: str | None = None,
+                     embedded_count: int | None = None, total_count: int | None = None) -> None:
+        sets, vals = ["updated_at=?"], [now_iso()]
+        if status is not None:
+            sets.append("status=?"); vals.append(status)
+        if embedded_count is not None:
+            sets.append("embedded_count=?"); vals.append(embedded_count)
+        if total_count is not None:
+            sets.append("total_count=?"); vals.append(total_count)
+        vals += [topic_id, index_version]
+        self.con.execute(f"UPDATE index_builds SET {', '.join(sets)} WHERE topic_id=? AND index_version=?", vals)
+
+    def next_index_version(self, topic_id: str) -> int:
+        row = self.con.execute(
+            "SELECT COALESCE(MAX(index_version),0)+1 FROM index_meta WHERE topic_id=?", (topic_id,)
+        ).fetchone()
+        return row[0]
+
+    def list_topic_chunks(self, topic_id: str, chunker_version: str) -> list[dict]:
+        rows = self.con.execute(
+            "SELECT c.* FROM chunks c JOIN documents d ON d.id=c.document_id "
+            "WHERE c.topic_id=? AND c.chunker_version=? AND d.deleted_at IS NULL ORDER BY c.seq",
+            (topic_id, chunker_version),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def latest_chunker_version(self, topic_id: str) -> str | None:
+        row = self.con.execute(
+            "SELECT c.chunker_version FROM chunks c JOIN documents d ON d.id=c.document_id "
+            "WHERE c.topic_id=? AND d.deleted_at IS NULL ORDER BY c.created_at DESC, c.rowid DESC LIMIT 1",
+            (topic_id,),
+        ).fetchone()
+        return row["chunker_version"] if row else None
