@@ -37,6 +37,8 @@ class Settings:
     api_key: str = ""
     base_url: str = "https://maas.qianwenaiapi.com/compatible-mode/v1"
     model_params: ModelParams = ModelParams()
+    embed_model: str = "text-embedding-v3"
+    embed_dim: int = 1024
     db_path: Path = Path("data/agent.db")
     heartbeat_interval: float = 1.0
     heartbeat_ttl: float = 10.0
@@ -74,6 +76,8 @@ class Settings:
                 max_tokens=i("AGENT_MAX_TOKENS", 2048),
                 top_p=f("AGENT_TOP_P", 0.9),
             ),
+            embed_model=e("AGENT_EMBED_MODEL", "text-embedding-v3"),
+            embed_dim=i("AGENT_EMBED_DIM", 1024),
             db_path=Path(e("AGENT_DB_PATH", "data/agent.db")),
             heartbeat_interval=f("AGENT_HEARTBEAT_INTERVAL", 1.0),
             heartbeat_ttl=f("AGENT_HEARTBEAT_TTL", 10.0),

@@ -1,5 +1,6 @@
 .DS_Store
 .env
+.qwen/
 __pycache__/
 *.pyc
 .pytest_cache/
