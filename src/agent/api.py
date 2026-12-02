@@ -113,7 +113,7 @@ def create_app(
         deps = ExecutorDeps(repo, settings, strategy_registry, tool_registry,
                             OpenAICompatClient(settings), channel, instance, retriever=retriever)
         for (tid,) in repo.con.execute("SELECT id FROM topics").fetchall():
-            if repo.get_ready_index(tid) is None:
+            if settings.index_build_on_startup and repo.get_ready_index(tid) is None:
                 start_build_thread(settings.db_path, lambda: OpenAICompatEmbedder(settings), tid)
         app.state.deps = deps
         app.state.slot = TurnSlot(repo, settings)

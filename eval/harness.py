@@ -40,6 +40,7 @@ def build_snapshot(seed_path, cases_path, out_path, embedder, hmac_key: str = "a
     async def _build() -> None:
         for (tid,) in repo.con.execute("SELECT id FROM topics").fetchall():
             await build_index(repo, embedder, tid)
+        await embedder.close()  # close in the SAME loop that used it (httpx client is loop-bound)
     asyncio.run(_build())
     repo.close()
     return Path(out_path)

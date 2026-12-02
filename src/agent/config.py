@@ -50,6 +50,7 @@ class Settings:
     history_max_turns: int = 20
     preselect_cap: int = 3
     retrieve_top_k: int = 8
+    index_build_on_startup: bool = True
     max_tool_iterations: int = 8
     default_strategy: str = "explain-first"
     default_strategy_version: int = 1
@@ -90,6 +91,7 @@ class Settings:
             history_max_turns=i("AGENT_HISTORY_MAX_TURNS", 20),
             preselect_cap=i("AGENT_PRESELECT_CAP", 3),
             retrieve_top_k=i("AGENT_RETRIEVE_TOP_K", 8),
+            index_build_on_startup=e("AGENT_INDEX_BUILD_ON_STARTUP", "1") not in ("0", "false", "no"),
             max_tool_iterations=i("AGENT_MAX_TOOL_ITERATIONS", 8),
             default_strategy=e("AGENT_DEFAULT_STRATEGY", "explain-first"),
             default_strategy_version=i("AGENT_DEFAULT_STRATEGY_VERSION", 1),

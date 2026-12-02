@@ -52,6 +52,9 @@ class FakeEmbedder:
     async def embed(self, texts: list[str]) -> list[list[float]]:
         return [self._vec(t) for t in texts]
 
+    async def close(self) -> None:
+        pass
+
     def _vec(self, text: str) -> list[float]:
         digest = hashlib.sha256(text.encode("utf-8")).digest()
         return [((digest[i % len(digest)] / 255.0) * 2 - 1) for i in range(self.dim)]
