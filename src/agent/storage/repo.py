@@ -87,6 +87,11 @@ class Repo:
         self.con.execute(
             "INSERT OR IGNORE INTO metadata(key, value) VALUES('schema_version', '1')"
         )
+        for col, decl in (("index_version", "INTEGER"), ("chunker_version", "TEXT"), ("embedder_version", "TEXT")):
+            try:
+                self.con.execute(f"ALTER TABLE eval_runs ADD COLUMN {col} {decl}")
+            except sqlite3.OperationalError:
+                pass  # column already exists
 
     # ---------- metadata / seed ----------
 
@@ -458,12 +463,16 @@ class Repo:
     def create_eval_run(
         self, run_id: str, seed_manifest_hash: str, model_id: str, params: dict,
         strategy_versions: dict, checks_version: str,
+        index_version: int | None = None, chunker_version: str | None = None,
+        embedder_version: str | None = None,
     ) -> None:
         self.con.execute(
-            "INSERT INTO eval_runs(run_id, seed_manifest_hash, model_id, params, strategy_versions, checks_version, started_at) "
-            "VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO eval_runs(run_id, seed_manifest_hash, model_id, params, strategy_versions, checks_version, "
+            "index_version, chunker_version, embedder_version, started_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
             (run_id, seed_manifest_hash, model_id, json.dumps(params, ensure_ascii=False),
-             json.dumps(strategy_versions, ensure_ascii=False), checks_version, now_iso()),
+             json.dumps(strategy_versions, ensure_ascii=False), checks_version,
+             index_version, chunker_version, embedder_version, now_iso()),
         )
 
     def finish_eval_run(self, run_id: str) -> None:

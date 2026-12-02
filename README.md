@@ -60,7 +60,7 @@ pip install -e . --no-deps        # 安装本包（agent）
 cp .env.example .env              # 填入 API_KEY（勿提交 .env）
 ```
 
-默认模型 `qwen3.8-flash`，端点 `https://maas.qianwenaiapi.com/compatible-mode/v1`（OpenAI 兼容）。可经环境变量覆盖：`AGENT_MODEL`、`AGENT_BASE_URL`、`AGENT_TEMPERATURE`、`AGENT_MAX_TOKENS`、`AGENT_TOP_P`、`AGENT_DB_PATH` 等（全量默认值见 `src/agent/config.py`）。评估的模型/参数一致性由单一配置源保证并随 run 记录。
+默认模型 `deepseek-v4.1-flash`，端点 `https://maas.qianwenaiapi.com/compatible-mode/v1`（OpenAI 兼容）。可经环境变量覆盖：`AGENT_MODEL`、`AGENT_BASE_URL`、`AGENT_TEMPERATURE`、`AGENT_MAX_TOKENS`、`AGENT_TOP_P`、`AGENT_DB_PATH` 等（全量默认值见 `src/agent/config.py`）。评估的模型/参数一致性由单一配置源保证并随 run 记录。
 
 ### 启动
 

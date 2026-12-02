@@ -851,6 +851,9 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - **D 去同步化**：Retry-After 固定 1→**1–3 随机**；槽轮询间隔加 ±50% jitter，打散等待者/重试风暴。
 - 仍缺（未做，属 50×）：全局准入/队列削峰、DB off-loop、分页、饱和指标。
 
+### 模型切换（2026-12-02，用户指令）
+- 生成模型默认 **qwen3.8-flash → deepseek-v4.1-flash**；API_KEY 与端点不变；嵌入模型不变（text-embedding-v3）。历史归档 run 各自记录当时模型（qwen），新 run 记 deepseek；跨模型对比需另跑，不与旧归档混比。
+
 ### 工程环境
 conda 环境 `zero`（Python 3.11）；pip 装包；收尾 pip freeze 导出 requirements.txt 保复现。
 

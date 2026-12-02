@@ -141,6 +141,9 @@ CREATE TABLE IF NOT EXISTS eval_runs (
     params             TEXT NOT NULL,
     strategy_versions  TEXT NOT NULL,
     checks_version     TEXT NOT NULL,
+    index_version      INTEGER,
+    chunker_version    TEXT,
+    embedder_version   TEXT,
     started_at         TEXT NOT NULL,
     finished_at        TEXT
 );
